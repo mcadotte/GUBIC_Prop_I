@@ -14,13 +14,12 @@ model_data <- data.frame(
   Prop.I = city_summary$Prop.I,
   greenness = environment_data$Greenness_density_unitless,
   log.records = log(city_summary$tot.records),
-  log.human_population = log(city_summary$pop),
   log.gdp = log(city_summary$gdp),
   precipitation_seasonality = environment_data$Precipitaiton_seasonality_mm.year,
   builtup = environment_data$Builtup_percapita_m2.person,
   forest = environment_data$Landuse_closedforest_km2 +
     environment_data$Landuse_openforest_other_km2,
-  city_centre_population = environment_data$Pop_citycentre_num,
+  city_centre_population = log(environment_data$Pop_citycentre_num),
   temperature_seasonality = environment_data$Temperature_seasonality_.C,
   crop = environment_data$Landuse_crop_km2,
   observed_richness = city_summary$tot.spp,
@@ -68,33 +67,58 @@ plot_annotation(tag_levels = "A") &
 #ggsave("out/FS3_corr_plot2.pdf", cors, width = 10, height = 5)
 
 ### Ordination of variables
-env_pcs <- princomp(model_data[predictors])
-pca_scores <- as.data.frame(env_pcs$scores[, 1:2])
+env_pcs <- prcomp(model_data[predictors], center = TRUE, scale. = TRUE)
+pca_scores <- as.data.frame(env_pcs$x[, c("PC1", "PC2","PC3"), drop = FALSE])
 pca_variance <- 100 * env_pcs$sdev^2 / sum(env_pcs$sdev^2)
+
+summary(env_pcs)
 
 # Scale the predictor–PC correlations uniformly to fit the score panel.
 pca_vectors <- as.data.frame(cor(model_data[predictors], pca_scores))
 pca_vectors$predictor <- gsub("[_.]", " ", rownames(pca_vectors))
 score_extent <- vapply(pca_scores, function(x) max(abs(x)), numeric(1))
-vector_extent <- vapply(pca_vectors[1:2], function(x) max(abs(x)), numeric(1))
+vector_extent <- vapply(pca_vectors[1:3], function(x) max(abs(x)), numeric(1))
 vector_scale <- 0.8 * min(score_extent / vector_extent)
-pca_vectors$Comp.1 <- pca_vectors$Comp.1 * vector_scale
-pca_vectors$Comp.2 <- pca_vectors$Comp.2 * vector_scale
+pca_vectors$PC1 <- pca_vectors$PC1 * vector_scale
+pca_vectors$PC2 <- pca_vectors$PC2 * vector_scale
+pca_vectors$PC3 <- pca_vectors$PC3 * vector_scale
 
-ord <- ggplot(pca_scores, aes(Comp.1, Comp.2)) +
+y_limits <- range(pca_scores$PC2, pca_scores$PC3,pca_vectors$PC2, pca_vectors$PC3, 0)
+
+ord1 <- ggplot(pca_scores, aes(PC1, PC2)) +
   geom_point(size = 3, colour = "#668B8B") +
   geom_segment(data = pca_vectors,
-    aes(x = 0, y = 0, xend = Comp.1, yend = Comp.2),
+    aes(x = 0, y = 0, xend = PC1, yend = PC2),
     inherit.aes = FALSE,arrow = grid::arrow(length = grid::unit(2, "mm")),
     colour = "#17365D") +
   geom_text_repel(data = pca_vectors,aes(label = predictor),
     colour = "#17365D",size = 3,max.overlaps = Inf,seed = 4729) +
-  coord_equal() +
+  coord_equal(ylim = y_limits) +
   labs(x = sprintf("PC1 (%.1f%%)", pca_variance[1]),
        y = sprintf("PC2 (%.1f%%)", pca_variance[2])) +
   theme_minimal()
 
-ggsave("out/FS3_PCA.pdf", ord, width = 6, height = 5)
+ord2 <- ggplot(pca_scores, aes(PC1, PC3)) +
+  geom_point(size = 3, colour = "#668B8B") +
+  geom_segment(data = pca_vectors,
+    aes(x = 0, y = 0, xend = PC1, yend = PC3),
+    inherit.aes = FALSE,arrow = grid::arrow(length = grid::unit(2, "mm")),
+    colour = "#17365D") +
+  geom_text_repel(data = pca_vectors,aes(label = predictor),
+    colour = "#17365D",size = 3,max.overlaps = Inf,seed = 4729) +
+  coord_equal(ylim = y_limits) +
+  labs(x = sprintf("PC1 (%.1f%%)", pca_variance[1]),
+       y = sprintf("PC3 (%.1f%%)", pca_variance[3])) +
+  theme_minimal()
+
+
+ord <- (ord1 + ord2 +
+  plot_layout(ncol = 2, widths = c(1, 1)) +
+  plot_annotation(tag_levels = "A")) &
+  theme(plot.tag = element_text(face = "bold", size = 16))
+
+
+ggsave("out/FS3_PCA.pdf", ord, width = 10, height = 5)
 
 
 ##set up model averaging
@@ -110,16 +134,8 @@ extra = list(converged = function(model) as.integer(isTRUE(model$converged))))
 # saveRDS(PI_candidates, "tables_out/All_models.rds")
 # PI_candidates <- readRDS("tables_out/All_models.rds")
 
-usable_models <- PI_candidates$converged == 1 & is.finite(PI_candidates$AICc)
-expected_models <- 2^length(predictors)
-if (sum(usable_models) != expected_models) {
-  warning(sprintf("Averaging %d of %d candidate models.", sum(usable_models), expected_models))
-}
-
-
-
 # Full averaging gives terms a coefficient of zero in models that omit them.
-PI_average <- model.avg(PI_candidates, subset = usable_models, revised.var = TRUE)
+PI_average <- model.avg(PI_candidates, revised.var = TRUE)
 PI_estimates <- coef(PI_average, full = TRUE)
 PI_intervals <- confint(PI_average, full = TRUE, level = 0.95)
 PI_coef_table <- summary(PI_average)$coefmat.full
@@ -130,12 +146,11 @@ write.csv(PI_coef_table,"tables_out/modl_ave.csv")
 PI_labels <- c(
   greenness = "Greenness density",
   log.records = "Number of records (log)",
-  log.human_population = "Human population (log)",
   log.gdp = "GDP (log)",
   precipitation_seasonality = "Precip. seasonality",
   builtup = "Per capita built-up area",
   forest = "Forested area",
-  city_centre_population = "City centre population",
+  city_centre_population = "City centre population (log)",
   temperature_seasonality = "Temp. seasonality",
   crop = "Crop area",
   observed_richness = "Observed city richness",
@@ -188,7 +203,7 @@ sw_annotation <- function(term) {
            hjust = 1.1, vjust = 1.4, size = 3.2)
 }
 
-# These fixed panels use the full model data, regardless of the SW cutoff.
+# Panels with SW > 0.9 and significant
 P1<-ggplot(model_data,aes(x=builtup,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
@@ -197,15 +212,8 @@ P1<-ggplot(model_data,aes(x=builtup,y=Prop.I))+
   sw_annotation("builtup") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P2<-ggplot(model_data,aes(x=log.human_population,y=Prop.I))+
-  geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
-  geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
-    level = 0.95,colour = "#17365D") +
-  labs(x = "Human population (log)", y = "Proportion non-native") +
-  sw_annotation("log.human_population") +
-  ylim(0,NA)+
-  theme_classic(base_size = 12)
-P3<-ggplot(model_data,aes(x=elevation,y=Prop.I))+
+
+P2<-ggplot(model_data,aes(x=elevation,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -213,7 +221,7 @@ P3<-ggplot(model_data,aes(x=elevation,y=Prop.I))+
   sw_annotation("elevation") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P4<-ggplot(model_data,aes(x=observed_richness,y=Prop.I))+
+P3<-ggplot(model_data,aes(x=observed_richness,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -221,7 +229,7 @@ P4<-ggplot(model_data,aes(x=observed_richness,y=Prop.I))+
   sw_annotation("observed_richness") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P5<-ggplot(model_data,aes(x=precipitation,y=Prop.I))+
+P4<-ggplot(model_data,aes(x=precipitation,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -229,7 +237,7 @@ P5<-ggplot(model_data,aes(x=precipitation,y=Prop.I))+
   sw_annotation("precipitation") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P6<-ggplot(model_data,aes(x=log.records,y=Prop.I))+
+P5<-ggplot(model_data,aes(x=log.records,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -237,7 +245,7 @@ P6<-ggplot(model_data,aes(x=log.records,y=Prop.I))+
   sw_annotation("log.records") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P7<-ggplot(model_data,aes(x=temperature,y=Prop.I))+
+P6<-ggplot(model_data,aes(x=temperature,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -245,7 +253,7 @@ P7<-ggplot(model_data,aes(x=temperature,y=Prop.I))+
   sw_annotation("temperature") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-P8<-ggplot(model_data,aes(x=temperature_seasonality,y=Prop.I))+
+P7<-ggplot(model_data,aes(x=temperature_seasonality,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -254,7 +262,7 @@ P8<-ggplot(model_data,aes(x=temperature_seasonality,y=Prop.I))+
   ylim(0,NA)+
   theme_classic(base_size = 12)
 
-Large_sw <- ((P1 | P2) / (P3 | P4) / (P5 | P6) / (P7 | P8))+
+Large_sw <- ((P1 | P2) / (P3 | P4) / (P5 | P6) / (P7 | plot_spacer())) +
   plot_annotation(tag_levels = "A",
     theme = theme(
       plot.margin = margin(t = 25, r = 5, b = 5, l = 5))) &
@@ -268,8 +276,16 @@ ggsave("out/prop_I_sw_large.pdf", Large_sw, width = 6, height = 10)
 weak_names <- PI_plot_data$term[which(PI_plot_data$SW < 0.9)]
 sw_weak <- model_data[, c("Prop.I", big_names), drop = FALSE]
 
-# These fixed panels use the full model data, regardless of the SW cutoff.
-Pw1<-ggplot(model_data,aes(x=crop,y=Prop.I))+
+# 
+Pw1<-ggplot(model_data,aes(x=city_centre_population,y=Prop.I))+
+  geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
+  geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
+    level = 0.95,colour = "#17365D") +
+  labs(x = "City centre population (log)", y = "Proportion non-native") +
+  sw_annotation("city_centre_population") +
+  ylim(0,NA)+
+  theme_classic(base_size = 12)
+Pw4<-ggplot(model_data,aes(x=crop,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -293,7 +309,7 @@ Pw3<-ggplot(model_data,aes(x=log.gdp,y=Prop.I))+
   sw_annotation("log.gdp") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-Pw4<-ggplot(model_data,aes(x=greenness,y=Prop.I))+
+Pw5<-ggplot(model_data,aes(x=greenness,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -301,7 +317,7 @@ Pw4<-ggplot(model_data,aes(x=greenness,y=Prop.I))+
   sw_annotation("greenness") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-Pw5<-ggplot(model_data,aes(x=gdp_ppp,y=Prop.I))+
+Pw6<-ggplot(model_data,aes(x=gdp_ppp,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -309,7 +325,7 @@ Pw5<-ggplot(model_data,aes(x=gdp_ppp,y=Prop.I))+
   sw_annotation("gdp_ppp") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-Pw6<-ggplot(model_data,aes(x=precipitation_seasonality,y=Prop.I))+
+Pw8<-ggplot(model_data,aes(x=precipitation_seasonality,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
@@ -317,15 +333,8 @@ Pw6<-ggplot(model_data,aes(x=precipitation_seasonality,y=Prop.I))+
   sw_annotation("precipitation_seasonality") +
   ylim(0,NA)+
   theme_classic(base_size = 12)
-Pw7<-ggplot(model_data,aes(x=city_centre_population,y=Prop.I))+
-  geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
-  geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
-    level = 0.95,colour = "#17365D") +
-  labs(x = "City centre population", y = "Proportion non-native") +
-  sw_annotation("city_centre_population") +
-  ylim(0,NA)+
-  theme_classic(base_size = 12)
-Pw8<-ggplot(model_data,aes(x=human_development,y=Prop.I))+
+
+Pw7<-ggplot(model_data,aes(x=human_development,y=Prop.I))+
   geom_point(colour = "#668B8B", alpha = 0.45, size = 1.4) +
   geom_smooth(method = "lm",formula = y ~ x,se = TRUE,
     level = 0.95,colour = "#17365D") +
