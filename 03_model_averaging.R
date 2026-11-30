@@ -2,6 +2,9 @@
 library(betareg)
 library(MuMIn)
 library(ggplot2)
+library(ggrepel)
+library(vegan)
+library(patchwork)
 
 stopifnot(!anyDuplicated(city.env$ID_HDC_G0_2))
 environment_index <- match(city_summary$ID_HDC_G0_2, city.env$ID_HDC_G0_2)
@@ -32,8 +35,70 @@ model_data <- data.frame(
 finite_rows <- apply(model_data, 1, function(row) all(is.finite(row)))
 model_data <- model_data[finite_rows, ]
 predictors <- setdiff(names(model_data), "Prop.I")
-model_data[predictors] <- lapply(model_data[predictors], function(x) as.numeric(scale(x)))
 
+predictor_cor <- cor(model_data[predictors], method = "pearson")
+predictor_cor_long <- as.data.frame(as.table(predictor_cor), responseName = "r")
+
+
+ p_cor<- ggplot(predictor_cor_long, aes(x = Var1, y = Var2, fill = r)) +
+    geom_tile() +
+    scale_y_discrete(limits = rev(predictors)) +
+    scale_fill_gradient2(low = "#B35806", mid = "white", high = "#17365D",
+                         limits = c(-1, 1), name = "Pearson r") +
+    coord_equal() +
+    labs(x = NULL, y = NULL, title = "Correlations among model predictors") +
+    theme_minimal(base_size = 11) +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+#ggsave("out/corr_plot.pdf", p_cor, width = 10, height = 10)
+
+p_cor_h<-ggplot(predictor_cor_long,aes(x=r))+
+  geom_histogram(position = "identity", alpha = 0.7, bins = 30,
+       colour = "#000000", fill = "#668B8B") +
+  geom_vline(xintercept = 0, linetype = "dashed", color = "grey20", linewidth = 1.5) +
+  labs(x = "Pearson correlation coefficients", y = "Count") +
+  theme_classic(base_size = 12)
+
+
+cors<- (p_cor | p_cor_h) +
+plot_annotation(tag_levels = "A") &
+  theme(plot.tag = element_text(face = "bold", size = 16),
+    plot.tag.position = c(0.02, 1.0))
+
+#ggsave("out/FS3_corr_plot2.pdf", cors, width = 10, height = 5)
+
+### Ordination of variables
+env_pcs <- princomp(model_data[predictors])
+pca_scores <- as.data.frame(env_pcs$scores[, 1:2])
+pca_variance <- 100 * env_pcs$sdev^2 / sum(env_pcs$sdev^2)
+
+# Scale the predictor–PC correlations uniformly to fit the score panel.
+pca_vectors <- as.data.frame(cor(model_data[predictors], pca_scores))
+pca_vectors$predictor <- gsub("[_.]", " ", rownames(pca_vectors))
+score_extent <- vapply(pca_scores, function(x) max(abs(x)), numeric(1))
+vector_extent <- vapply(pca_vectors[1:2], function(x) max(abs(x)), numeric(1))
+vector_scale <- 0.8 * min(score_extent / vector_extent)
+pca_vectors$Comp.1 <- pca_vectors$Comp.1 * vector_scale
+pca_vectors$Comp.2 <- pca_vectors$Comp.2 * vector_scale
+
+ord <- ggplot(pca_scores, aes(Comp.1, Comp.2)) +
+  geom_point(size = 3, colour = "#668B8B") +
+  geom_segment(data = pca_vectors,
+    aes(x = 0, y = 0, xend = Comp.1, yend = Comp.2),
+    inherit.aes = FALSE,arrow = grid::arrow(length = grid::unit(2, "mm")),
+    colour = "#17365D") +
+  geom_text_repel(data = pca_vectors,aes(label = predictor),
+    colour = "#17365D",size = 3,max.overlaps = Inf,seed = 4729) +
+  coord_equal() +
+  labs(x = sprintf("PC1 (%.1f%%)", pca_variance[1]),
+       y = sprintf("PC2 (%.1f%%)", pca_variance[2])) +
+  theme_minimal()
+
+ggsave("out/FS3_PCA.pdf", ord, width = 6, height = 5)
+
+
+##set up model averaging
+model_data[predictors] <- lapply(model_data[predictors], function(x) as.numeric(scale(x)))
 
 PI_global <- betareg(Prop.I ~ ., data = model_data, link = "logit", na.action = na.fail)
 
