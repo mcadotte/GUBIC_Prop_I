@@ -1,4 +1,5 @@
 # Run after 02_prop_I.R from the project R directory.
+#V2
 library(betareg)
 library(MuMIn)
 library(ggplot2)
