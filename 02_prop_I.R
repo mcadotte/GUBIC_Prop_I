@@ -39,6 +39,23 @@ city_summary <- data.frame(
 city_summary$tot.spp <- city_summary$not_in_glonaf + city_summary$intro
 city_summary$Prop.I <- with(city_summary, ifelse(tot.spp > 0, intro / tot.spp, NA_real_))
 
+#getting averages
+mean(city_summary$tot.spp,na.rm=TRUE)
+sd(city_summary$tot.spp,na.rm = TRUE)
+
+mean(city_summary$tot.records,na.rm = TRUE)
+sd(city_summary$tot.records,na.rm = TRUE)
+
+
+mean(city_summary$Prop.I,na.rm = TRUE)
+sd(city_summary$Prop.I,na.rm = TRUE)
+
+
+#continental means
+tapply(city_summary$Prop.I,city_summary$continent,mean,na.rm=TRUE)
+#SD
+tapply(city_summary$Prop.I,city_summary$continent,sd,na.rm=TRUE)
+
 PI_hist<-ggplot(city_summary, aes(x = Prop.I)) +
   geom_histogram(position = "identity", alpha = 0.7, bins = 30,
        colour = "#000000", fill = "#668B8B") +

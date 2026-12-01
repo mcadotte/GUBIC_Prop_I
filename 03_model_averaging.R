@@ -5,6 +5,7 @@ library(ggplot2)
 library(ggrepel)
 library(vegan)
 library(patchwork)
+library(dplyr)
 
 stopifnot(!anyDuplicated(city.env$ID_HDC_G0_2))
 environment_index <- match(city_summary$ID_HDC_G0_2, city.env$ID_HDC_G0_2)
@@ -38,6 +39,10 @@ predictors <- setdiff(names(model_data), "Prop.I")
 predictor_cor <- cor(model_data[predictors], method = "pearson")
 predictor_cor_long <- as.data.frame(as.table(predictor_cor), responseName = "r")
 
+#get lower triangle without diagonal for mean calc
+LT<-predictor_cor[lower.tri(predictor_cor)]
+mean(LT,na.rm=TRUE)
+sd(LT,na.rm=TRUE)
 
  p_cor<- ggplot(predictor_cor_long, aes(x = Var1, y = Var2, fill = r)) +
     geom_tile() +
@@ -121,18 +126,29 @@ ord <- (ord1 + ord2 +
 ggsave("out/FS3_PCA.pdf", ord, width = 10, height = 5)
 
 
-##set up model averaging
+##set up model averaging, will run two version: full and two correlated
+##variables removed
 model_data[predictors] <- lapply(model_data[predictors], function(x) as.numeric(scale(x)))
 
+to_drop<-c("human_development","precipitation_seasonality")
+model_data2 <- model_data %>% select(-any_of(to_drop))
+
+
 PI_global <- betareg(Prop.I ~ ., data = model_data, link = "logit", na.action = na.fail)
+PI_global2 <- betareg(Prop.I ~ ., data = model_data2, link = "logit", na.action = na.fail)
 
 
 #the dredge takes a lot of time, >60k models, use readRDS below
 PI_candidates <- dredge(PI_global,rank = "AICc",
 extra = list(converged = function(model) as.integer(isTRUE(model$converged))))
 
+PI_candidates2 <- dredge(PI_global2,rank = "AICc",
+extra = list(converged = function(model) as.integer(isTRUE(model$converged))))
+
 # saveRDS(PI_candidates, "tables_out/All_models.rds")
+# saveRDS(PI_candidates2, "tables_out/All_models_small.rds")
 # PI_candidates <- readRDS("tables_out/All_models.rds")
+# PI_candidates <- readRDS("tables_out/All_models_small.rds")
 
 # Full averaging gives terms a coefficient of zero in models that omit them.
 PI_average <- model.avg(PI_candidates, revised.var = TRUE)
@@ -142,6 +158,34 @@ PI_coef_table <- summary(PI_average)$coefmat.full
 PI_sw <- sw(PI_average)
 
 write.csv(PI_coef_table,"tables_out/modl_ave.csv")
+
+PI_average2 <- model.avg(PI_candidates2, revised.var = TRUE)
+PI_estimates2 <- coef(PI_average2, full = TRUE)
+PI_intervals2 <- confint(PI_average2, full = TRUE, level = 0.95)
+PI_coef_table2 <- summary(PI_average2)$coefmat.full
+PI_sw2 <- sw(PI_average2)
+
+write.csv(PI_coef_table2,"tables_out/modl_ave_small.csv")
+
+
+#look at top model
+top_model<-betareg(Prop.I ~ builtup+city_centre_population+crop+elevation+
+  forest+log.gdp+log.records+observed_richness+precipitation+
+  temperature+temperature_seasonality, data = model_data, link = "logit")
+summary(top_model)
+AIC(top_model)
+
+#hist of AICs
+AIC_hist<-ggplot(PI_candidates,aes(x=AICc))+
+  geom_histogram(position = "identity", alpha = 0.7, bins = 30,
+       colour = "#000000", fill = "#668B8B") +
+  labs(x = "AICc values", y = "Count") +
+  theme_classic(base_size = 12)
+
+# ggsave("out/FS4_AIC_histogram.pdf", AIC_hist, width = 6, height = 5)
+
+mean(PI_candidates$AICc)
+sd(PI_candidates$AICc)
 
 PI_labels <- c(
   greenness = "Greenness density",
@@ -350,4 +394,27 @@ weak_sw <- ((Pw1 | Pw2) / (Pw3 | Pw4) / (Pw5 | Pw6) / (Pw7 | Pw8))+
   theme(plot.tag = element_text(face = "bold", size = 16),
     plot.tag.position = c(0.1, 1.1))
 
-ggsave("out/prop_I_sw_waek.pdf", weak_sw, width = 6, height = 10)
+ggsave("out/FS5_prop_I_sw_waek.pdf", weak_sw, width = 6, height = 10)
+
+
+##just a look at individual models
+
+stats1<-function(dep, var){
+  out<-lm(dep~var)
+  return(data.frame(coef=summary(out)$coef[2,1],
+         P.value = summary(out)$coef[2,4],
+         R.sqaure = summary(out)$r.squared,
+         AIC=AIC(out)))
+}
+
+#use for loop through variables
+vars<-model_data[,2:ncol(model_data)] 
+out<-list()
+for (i in 1:ncol(vars)){
+  out[[i]]<-cbind(var=colnames(vars)[i],stats1(model_data$Prop.I,vars[,i]))
+}
+
+out<-bind_rows(out)
+#order by AIC
+out[order(out$AIC),]
+write.csv(out,"tables_out/single_models.csv",row.names=FALSE)
